@@ -96,6 +96,7 @@ Validation loss alone does not tell you if your RAG search actually improved. `I
 
 * **Always re-embed your database:** A fine-tuned model creates a brand-new vector space. After saving your new model, you must re-embed every chunk in your vector store before going live.
 
+
 ## 9. Common RAG Interview Questions & Model Answers
 
 **Q1: Why is MultipleNegativesRankingLoss (MNRL) preferred over TripletLoss for RAG?**
@@ -121,3 +122,72 @@ Validation loss alone does not tell you if your RAG search actually improved. `I
 
 **Q8: After fine-tuning an embedding model, can you just swap it into your live RAG app?**
 > **Answer:** No. A fine-tuned model maps text into a completely different vector space than the old model. You must re-embed every document chunk in your vector database with the new model before serving live user queries.
+
+
+## 10. What Is BM25? (Smart Keyword Search)
+  *  ** BM25 - (Best Matching 25) is a fast, classic keyword matching algorithm(an upgraded version of TF-IDF) ** . 
+    1. Word Frequency (with a cap)
+    2. Word rarity
+    3. Chunk length balance: shorted, focused chunked are rewarded over gaint pages that only match a word by accident.
+
+    ** Why RAG still needs BM25 **
+    Vector embeddings are great at paraphrases and synonyms, like matching "my package is overdue" to a shipping delay doc. However, embeddings frequently fumble exact error codes ("E4021"), product SKUs ("SKU-88421"), and rare acronyms—which is exactly where BM25 excels.
+
+## 11. Hybrid search & RRF  
+  ** Hybrid search & RRF (Combining BM25 + vectors) **
+
+  Running BM25 and vector search side by side is called ** Hybrid search **. 
+  once both search engines return their top chunks, you have to merge them into single list.
+
+  ** Here is a classic interview trap:**
+  you cannot simply add raw BM25 scores and cosine similarity scores together. 
+  Cosine similarity is always bounded between -1 and 1, whereas BM25 has no upper limit (it might return 12.0 or 25.0), so adding them lets BM25 completely overpower the vector score.
+
+  Instead, teams use Reciprocal Rank Fusion (RRF). RRF throws away the raw scores and only looks at each chunk's rank position in both lists:
+    $$\text{RRF Score} = \sum \frac{1}{k + \text{rank}}$$
+    
+    With the standard smoothing constant $k = 60$, any chunk that lands near the top of both the BM25 list and the vector list rises straight to the top of the merged list.
+
+## 12. What Is a Reranker? (The Precision Filter)
+    In your RAG notes, you already saw the core difference between a Bi-Encoder and a Cross-Encoder: a Bi-Encoder (like Sentence Transformers) encodes the question and each chunk separately for millisecond search across millions of texts, whereas a Cross-Encoder reads the question and a chunk together at the same time to judge relevance deeply
+    .
+
+    A Reranker is usually a Cross-Encoder placed right after retrieval in a two-stage pipeline:
+
+        Stage 1 — Fast Retrieval (High Recall): Hybrid search (BM25 + Vectors + RRF) scans the whole database in milliseconds and grabs a generous batch of top 20–50 candidate chunks.
+
+        Stage 2 — Reranking (High Precision): The reranker reads (user_query, chunk) together for just those 20–50 candidates, re-scores them accurately, and passes only the sharpest top 3–5 chunks to the LLM
+        .
+
+    Common production rerankers worth dropping by name in interviews include Cohere Rerank 5 (managed API) and open-weight self-hosted models like BGE Reranker v2-m3, Qwen3 Reranker, and Jina Reranker v3.5.
+
+
+
+Component	                    How It Works	                            Speed	Main                     Job in RAG
+BM25 (Sparse)	                Exact keyword & rarity matching	          Ultra-fast	                   Catch exact IDs, codes, names, and jargon
+Vector Search (Bi-Encoder)	  Compares separate sentence embeddings   	Very fast	                      Catch meaning, synonyms, and paraphrases
+
+Reranker (Cross-Encoder)	    Reads (query, chunk) jointly with          Slower                         Re-order top 20–50 candidates so the best 3–5 reach the LLM
+                              full attention		
+
+
+** Q1: Why use BM25 if vector embeddings already understand meaning? **
+
+Embeddings compress text into fixed vectors, which works well for conceptual queries and paraphrases but often loses precision on exact identifiers like error codes, SKUs, or rare internal terms. Combining BM25 with vector search gives you both exact-match reliability and semantic understanding. 
+
+** Q2: Why do we use RRF instead of averaging BM25 and vector scores? **
+
+BM25 scores are unbounded while cosine similarity stays between -1 and 1, so their scales are incompatible. RRF fuses the lists using rank positions ($\frac{1}{60 + \text{rank}}$) instead of raw scores, avoiding scale mismatch without needing manual score normalization.
+
+** Q3: If Cross-Encoder rerankers are more accurate, why not use one to search the whole database? **
+
+You cannot pre-compute embeddings for a Cross-Encoder because it must run the full neural network on every (query, chunk) pair live at search time. Running it over 100,000 chunks would take way too long, so we use fast retrieval first to narrow the pool to 20–50 chunks and only rerank that shortlist.
+
+** Q4: What can a reranker fix—and what can it not fix? ** 
+
+A reranker fixes ranking precision (pushing the right chunk from rank #18 up to rank #1 so the LLM sees it). It cannot fix recall: if Stage 1 (BM25 + vector search) completely missed the right chunk and didn't include it in the top candidates, the reranker never sees it and cannot rescue the answer.
+
+  
+
+
+
